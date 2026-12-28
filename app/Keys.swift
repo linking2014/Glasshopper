@@ -28,6 +28,7 @@ struct KeyRules {
     /// The grid has closed itself because nothing was left in it, and its keys are still held: one more W, Q or D was meant for it, not for the app in front.
     private var rest: CGEventFlags?
     private var last: CGEventFlags = []                      // what was held with the last Q, W or D in a grid that no key holds
+    private var menuMods: CGEventFlags = .maskCommand
     static let shots: Set<Int64> = [20, 21, 23]              // ⌘⇧3, 4, 5: macOS takes its pictures of the screen here too
     static let mods: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl]
     init(all: Combo) { self.all = all }
@@ -54,7 +55,10 @@ struct KeyRules {
         if let h = held {
             if type == .flagsChanged { if h.isEmpty { last = last.intersection(m) }; if m.isSuperset(of: h) { return (nil, false) }; held = nil; return (.choose, false) }
             guard type == .keyDown else { return (nil, false) }
-            if h.isEmpty, [letters.quit, letters.shut, letters.tuck].contains(key) { if m.isEmpty { return (nil, true) }; last = m }   // opened from the menu: only ⌘W closes there, as its button says; a word typed by mistake must not close one window after another
+            if h.isEmpty, [letters.quit, letters.shut, letters.tuck].contains(key) {
+                guard !menuMods.isEmpty, f.intersection(Combo.parts) == menuMods else { return (nil, true) }
+                last = m
+            }
             switch key {
             case 48, turn: return (.step(shift ? -1 : 1), true)
             case 124: return (.step(1), true)
@@ -78,7 +82,10 @@ struct KeyRules {
         return (nil, false)
     }
     /// The grid opened from the menu: no key holds it, so it waits for Return, Esc or a click.
-    mutating func stay() { held = []; shifted = false; last = [] }
+    mutating func stay(own appOnly: Bool = false) {
+        menuMods = (appOnly ? own : all).mods.intersection(KeyRules.mods)  // match the modifiers shown on the buttons
+        held = []; shifted = false; last = []
+    }
     mutating func drop() { held = nil; tuning = false }
     mutating func empty() { rest = held.map { $0.isEmpty ? last : $0 }.flatMap { $0.isEmpty ? nil : $0 }; drop() }
     /// A key taken for the settings: its repeats and release are ours too.
@@ -114,7 +121,7 @@ final class Keys {
     func drop(_ at: UInt64) { lock.lock(); if opened <= at { rules.drop() }; lock.unlock() }
     /// The same for a grid that has closed itself, with nothing left in it.
     func empty(_ at: UInt64) { lock.lock(); if opened == at { rules.empty() }; lock.unlock() }
-    func stay(_ at: UInt64) { lock.lock(); rules.stay(); opened = at; lock.unlock() }
+    func stay(_ at: UInt64, own: Bool) { lock.lock(); rules.stay(own: own); opened = at; lock.unlock() }
     private var ordered: UInt64 = 0
     /// When the user last gave an app a command with ⌘ or ⌃ (⌘`, ⌘W, ⌃→). Plain typing does not count: right after a switch it is meant for the new window.
     var command: UInt64 { lock.lock(); defer { lock.unlock() }; return ordered }

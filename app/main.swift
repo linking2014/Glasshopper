@@ -128,7 +128,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         guard let w = item.button?.window, let s = w.screen ?? NSScreen.main else { return }; Panel.shared.close()
         BarMenu.shared.toggle(under: w.frame, screen: s.frame, allowed: AXIsProcessTrusted() && CGPreflightScreenCaptureAccess())
     }
-    private func look(own: Bool) { Panel.shared.close(); calm { let at = DispatchTime.now().uptimeNanoseconds; Keys.shared.stay(at); Panel.shared.perform(.open(app: own, back: false), at) } }
+    private func look(own: Bool) { Panel.shared.close(); calm { let at = DispatchTime.now().uptimeNanoseconds; Keys.shared.stay(at, own: own); Panel.shared.perform(.open(app: own, back: false), at) } }
 }
 
 app.setActivationPolicy(.accessory); app.appearance = NSAppearance(named: .darkAqua)

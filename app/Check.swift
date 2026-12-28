@@ -56,6 +56,17 @@ enum Check {
         k = KeyRules(all: Combo(mods: c)); k.stay(); _ = k.event(.keyDown, key: 13, flags: c); _ = k.event(.flagsChanged, key: 55, flags: []); k.empty(); _ = k.event(.flagsChanged, key: 55, flags: c); let later = !k.event(.keyDown, key: 13, flags: c).swallow   // let go meanwhile: the next ⌘W belongs to the app
         k = KeyRules(all: Combo(mods: c)); k.stay(); let held = k.hang(.keyDown, 13, c) && !k.hang(.flagsChanged, 55, [])
         rule("a grid from the menu closes windows only with ⌘", typed && meant && extra.act == nil && extra.swallow && held && later, "\(typed) \(meant) \(extra) \(held) \(later)")
+        var matched = true
+        for (appOnly, all, expected) in [(false, c, c), (true, c, o), (false, co, co)] {
+            for flags: CGEventFlags in [[], c, o, .maskControl, co, [c, s], [c, o]] {
+                for (key, action) in [(Int64(12), Act.quit), (13, .shut), (2, .tuck)] {
+                    var menu = KeyRules(all: Combo(mods: all)); menu.stay(own: appOnly)
+                    let result = menu.event(.keyDown, key: key, flags: flags)
+                    if !result.swallow || result.act != (flags == expected ? action : nil) { matched = false }
+                }
+            }
+        }
+        rule("menu actions require the displayed modifiers", matched, "Q, W, D with ⌘, ⌥ and ⌃⌥")
         rule("a late key does not take the keys from a grid that is still seen", KeyRules.ends(late: .open(app: false, back: false)) && ![Act.step(1), .shut, .quit, .tuck, .down, .choose].contains { KeyRules.ends(late: $0) }, "7 cases")
         // a shortcut with ⇧ in it: opens forwards, ⇧ does not turn it back and may be let go; without ⇧ the keys stay with the apps; beside it ⌘Tab still goes back with ⇧
         k = KeyRules(all: Combo(key: 3, mods: [c, s])); let bare = k.event(.keyDown, key: 3, flags: c); _ = k.event(.keyUp, key: 3, flags: c)
