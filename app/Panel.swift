@@ -338,7 +338,9 @@ final class Panel {
         link?.invalidate(); link = screen.displayLink(target: self, selector: #selector(frame)); link?.add(to: .main, forMode: .common)
     }
     private func shoot() {
-        Windows.shared.shoot(cards.map(\.id), height: Int((model.grid.heights.max() ?? 300) * screen.backingScaleFactor)) { id, i in DispatchQueue.main.async { if self.open, let c = self.cards.first(where: { $0.id == id }) { c.image = i; c.fresh = true } } }
+        Windows.shared.previews(cards.map(\.id), height: Int((model.grid.heights.max() ?? 300) * screen.backingScaleFactor)) { id, i in
+            if self.open, let c = self.cards.first(where: { $0.id == id }) { c.image = i; c.fresh = true }
+        }
     }
     private var shownAt: UInt64 = 0, drawnAt: UInt64 = 0
     /// The first frame after the grid was handed to the display: it is on the screen at the target time of this tick.

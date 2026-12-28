@@ -69,7 +69,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let i = DispatchWorkItem { guard !Panel.shared.open, self.state.access else { return }
             let w = Windows.shared; w.noteTop(); w.refresh()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { guard !Panel.shared.open else { return }; let l = w.list(), ids = w.missing(l.map(\.id)); for pid in Set(l.map(\.pid)) { DispatchQueue.main.async { _ = w.icon(pid) } }   // one by one: the first grid does not wait for all of them
-                w.shoot(ids, height: 600) { id, p in w.store([(id, p)]) } } }
+                w.previews(ids, height: 600) { id, p in w.store([(id, p)]) } } }
         soon = i; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: i)
     }
 
@@ -79,7 +79,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func look() {
         let a = AXIsProcessTrusted(), p = CGPreflightScreenCaptureAccess()
         if !a, working { working = false; Keys.shared.stop(); BarMenu.shared.close(); Panel.shared.close(); Windows.shared.follow(0) }
-        if state.pictures, !p { Windows.shared.forget() }
+        if state.pictures, !p { Panel.shared.close(); Windows.shared.forget() }
         if a != state.access || p != state.pictures { state.access = a; state.pictures = p; fit() }
         if a { begin(); Keys.shared.wake() }                   // wake: macOS may have switched the tap off while the permission was gone for a moment
     }

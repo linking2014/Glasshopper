@@ -174,6 +174,7 @@ final class Windows {
 
     // MARK: pictures, in memory only: large ones while the grid is open, small compressed ones between
     private var stored: [UInt32: Data] = [:]
+    private var previewGeneration = 0
     /// A few at a time: a full-size picture of a window takes 7 MB, all at once they make the peak of memory.
     let camera: OperationQueue = { let q = OperationQueue(); q.maxConcurrentOperationCount = 3; q.qualityOfService = .userInteractive; return q }()
     private var icons: [String: CGImage] = [:]
@@ -192,6 +193,16 @@ final class Windows {
     func old(_ id: UInt32) -> IOSurface? {
         lock.lock(); let d = stored[id]; lock.unlock()
         return d.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }.flatMap { Windows.small($0, $0.height) }
+    }
+    /// Deliver on the main thread, where a permission change invalidates pending captures.
+    func previews(_ ids: [UInt32], height: Int, each: @escaping (UInt32, IOSurface) -> Void) {
+        let generation = previewGeneration
+        shoot(ids, height: height) { id, image in
+            DispatchQueue.main.async {
+                guard generation == self.previewGeneration else { return }
+                each(id, image)
+            }
+        }
     }
     /// Fresh picture no taller than needed. Several windows go in parallel.
     func shoot(_ ids: [UInt32], height: Int, each: @escaping (UInt32, IOSurface) -> Void) {
@@ -219,16 +230,22 @@ final class Windows {
     }
     /// Keeps pictures compressed until the next time; `list` forgets those of closed windows.
     func store(_ cards: [(UInt32, IOSurface)]) {
+        let generation = lock.withLock { previewGeneration }
         work.async {
             for (id, i) in cards { autoreleasepool {
                 let d = NSMutableData()
                 guard let i = Windows.image(i), let t = CGImageDestinationCreateWithData(d, "public.jpeg" as CFString, 1, nil) else { return }
                 CGImageDestinationAddImage(t, i, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary); guard CGImageDestinationFinalize(t) else { return }
-                self.lock.lock(); self.stored[id] = d as Data; self.lock.unlock() } }
+                self.lock.withLock {
+                    if generation == self.previewGeneration { self.stored[id] = d as Data }
+                } } }
         }
     }
     /// The permission for pictures is gone: those of the last time go too.
-    func forget() { lock.lock(); stored = [:]; lock.unlock() }
+    func forget() {
+        lock.withLock { previewGeneration += 1; stored = [:] }
+        camera.cancelAllOperations()
+    }
     func missing(_ ids: [UInt32]) -> [UInt32] { lock.lock(); defer { lock.unlock() }; return ids.filter { stored[$0] == nil } }
 
     // MARK: going to a window
