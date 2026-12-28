@@ -19,6 +19,8 @@ final class Pieces: NSHostingView<AnyView> { override func hitTest(_ p: NSPoint)
 
 final class GridHost: NSHostingView<AnyView> {
     var moved: (CGPoint) -> Void = { _ in }, clicked: (CGPoint) -> Void = { _ in }, dragged: (CGPoint) -> Void = { _ in }, released: (CGPoint) -> Void = { _ in }
+    var scrolled: (NSEvent) -> Void = { _ in }
+    override func scrollWheel(with event: NSEvent) { scrolled(event) }
     static var alive = 0; required init(rootView: AnyView) { super.init(rootView: rootView); GridHost.alive += 1 }; required init?(coder: NSCoder) { fatalError() }; deinit { GridHost.alive -= 1 }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func updateTrackingAreas() {
@@ -79,12 +81,43 @@ final class Panel {
             let n = self.model.foot.contains(p); if n != self.model.near { self.model.near = n }
             let o = self.light(at: p); if o != self.model.over { self.model.over = o }
             let m = NSEvent.mouseLocation; guard hypot(m.x - self.mouse.x, m.y - self.mouse.y) > 12, DispatchTime.now().uptimeNanoseconds - self.shownAt > 250_000_000 else { return }   // a resting or trembling mouse chooses nothing
-            if let i = self.model.grid.hit(p).flatMap(self.drawn) { if self.cards[i].id != self.model.sel { Trace.note("  mouse → #\(i)") }; self.select(i) } }
-        h.clicked = { [weak self] p in guard let self, self.open else { return }; if let t = self.model.tune { t.down(p); return }; if Keys.shared.tuning { return }; if self.model.foot.contains(p) { self.tune(); return }; if self.host?.again == true { return }; if let e = self.light(at: p) { if e == .tuck { self.tuck() } else { self.end(quit: e == .quit) }; return }; if let i = self.model.grid.hit(p) { if let i = self.drawn(i) { self.select(i); self.choose() } } else { self.close() } }
+            if let i = self.hit(p).flatMap(self.drawn) { if self.cards[i].id != self.model.sel { Trace.note("  mouse → #\(i)") }; self.select(i) } }
+        h.clicked = { [weak self] p in guard let self, self.open else { return }; if let t = self.model.tune { t.down(p); return }; if Keys.shared.tuning { return }; if self.model.foot.contains(p) { self.tune(); return }; if self.host?.again == true { return }; if let e = self.light(at: p) { if e == .tuck { self.tuck() } else { self.end(quit: e == .quit) }; return }; if let i = self.hit(p) { if let i = self.drawn(i) { self.select(i); self.choose() } } else { self.close() } }
+        h.scrolled = { [weak self] event in self?.scroll(event) }
         h.dragged = { [weak self] p in self?.model.tune?.drag(p) }; h.released = { [weak self] p in self?.model.tune?.up(p) }
     }
-    /// The button of the chosen card under a point; those of the others are not drawn and do nothing.
-    private func light(at p: CGPoint) -> End? { let i = spot; guard model.tune == nil, let c = chosen else { return nil }; let f = Array(model.grid.frames.joined()); return f.indices.contains(i) && f[i].contains(p) ? End.hit(p, c, in: f[i]) : nil }   // on a very narrow card the buttons reach over its edge: there the neighbour is meant
+    private func hit(_ point: CGPoint) -> Int? {
+        if let list = model.list { return list.hit(point) }
+        return model.grid.hit(point)
+    }
+
+    private var scrollDelta: CGFloat = 0
+    private func scroll(_ event: NSEvent) {
+        guard shown, model.tune == nil, let list = model.list, event.momentumPhase.isEmpty else { return }
+        if event.phase.contains(.began) { scrollDelta = 0 }
+        let delta = -event.scrollingDeltaY
+        guard delta != 0 else { return }
+        var steps = delta > 0 ? 1 : -1
+        if event.hasPreciseScrollingDeltas {
+            if scrollDelta * delta < 0 { scrollDelta = 0 }
+            scrollDelta += delta
+            steps = Int(scrollDelta / list.rowHeight)
+            scrollDelta -= CGFloat(steps) * list.rowHeight
+        }
+        guard steps != 0 else { return }
+        mouse = NSEvent.mouseLocation
+        select(min(max(0, index + steps), cards.count - 1))
+    }
+
+    /// The preview owns the action buttons in list mode.
+    private func light(at p: CGPoint) -> End? {
+        guard model.tune == nil, let c = chosen else { return nil }
+        if let list = model.list {
+            return list.preview.contains(p) ? End.hit(p, c, in: list.preview) : nil
+        }
+        let i = spot, f = Array(model.grid.frames.joined())
+        return f.indices.contains(i) && f[i].contains(p) ? End.hit(p, c, in: f[i]) : nil
+    }
     private var rest: DispatchWorkItem?, owed = false        // owed: the time came while a grid was open
     /// A closed grid still holds a screenful of graphics memory. After a pause the window is replaced by a new empty one.
     private func relax() {
@@ -111,7 +144,11 @@ final class Panel {
     // For a moment after a closing the drawn grid still has the card that `cards` has lost: places in the one are not places in the other.
     private func drawn(_ i: Int) -> Int? { let all = Array(model.grid.rows.joined()); return all.indices.contains(i) ? cards.firstIndex { $0 === all[i] } : nil }
     private var spot: Int { Array(model.grid.rows.joined()).firstIndex { $0.id == model.sel } ?? 0 }
-    private func rise(down: Bool) { if let i = drawn(model.grid.vertical(spot, down: down)) { select(i) } }
+    private func rise(down: Bool) {
+        if Prefs.shared.now.list, !cards.isEmpty {
+            select((index + (down ? 1 : cards.count - 1)) % cards.count)
+        } else if let i = drawn(model.grid.vertical(spot, down: down)) { select(i) }
+    }
 
     func perform(_ a: Act, _ at: UInt64) {
         switch a {
@@ -128,7 +165,22 @@ final class Panel {
         case .tuck: tuck(key: at)
         }
     }
-    private func select(_ i: Int) { guard cards.indices.contains(i), cards[i].id != model.sel else { return }; model.over = nil; withAnimation(move) { model.sel = cards[i].id }; if shown { foresee(0.4) } }
+    private func select(_ i: Int) {
+        guard cards.indices.contains(i), cards[i].id != model.sel else { return }
+        model.over = nil
+        if Prefs.shared.now.list {
+            if let previous = chosen, previous.fresh, let image = previous.image {
+                Windows.shared.store([(previous.id, image)])
+                previous.image = nil
+                previous.fresh = false
+            }
+            model.sel = cards[i].id
+            if shown { shoot() }
+        } else {
+            withAnimation(move) { model.sel = cards[i].id }
+        }
+        if shown { foresee(0.4) }
+    }
 
     // MARK: closing the chosen window or quitting its app; the grid stays open
     var finish: ([UInt32], pid_t, Bool, @escaping (Bool) -> Void) -> Void = { Windows.shared.end($0, $1, quit: $2, then: $3) }
@@ -187,7 +239,7 @@ final class Panel {
         let at = pressed, rows = model.grid.rows.count, count = cards.count >= rows * 2 ? rows : nil         // the same rows while they are not too empty: fewer cards change their row
         DispatchQueue.main.async { [weak self] in guard let self, self.open, self.pressed == at else { return }
             self.ride(0.5); withAnimation(move) { self.model.grid = self.model.tune?.grid(self.cards) ?? Rows(self.cards, screen: self.screen.frame.size, count: count) }
-            if (self.model.grid.heights.max() ?? 0) > tall { self.shoot() } }
+            if Prefs.shared.now.list || (self.model.grid.heights.max() ?? 0) > tall { self.shoot() } }
     }
 
     private func show(app: Bool, back: Bool, at: UInt64) {
@@ -224,6 +276,7 @@ final class Panel {
         for t in coming { t.cancel() }; coming = []
         place = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) && NSScreen.screens.count > 1 } ?? NSScreen.main ?? NSScreen.screens.first
         guard place != nil else { Keys.shared.drop(at); return }
+        model.firstRow = 0; scrollDelta = 0
         cards = list; dealt = list; pressed = at; open = true; ready = false; shown = false; lost = 0; model.sel = list.isEmpty ? 0 : list[sel].id
         keep(); guard delay > 0 else { reveal(); return }
         func later(_ s: Double, _ f: @escaping () -> Void) { let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main); t.schedule(deadline: DispatchTime(uptimeNanoseconds: at + UInt64(s * 1e9)), leeway: .milliseconds(1)); t.setEventHandler(handler: f); t.resume(); coming.append(t) }
@@ -253,8 +306,8 @@ final class Panel {
         prepare(); Keys.shared.tuning = true; Sys.cursorFromBehind()
         let t = ahead?.tune ?? Tuning(cards, screen: screen.frame.size); t.keep(cards, rows: max(1, model.grid.rows.count)); let g = t.grid(cards)
         t.moved = { [weak self] in self?.lay() }; t.flipped = { [weak self] in self?.refill() }; t.end = { [weak self] yes in yes ? self?.save() : self?.close() }
-        let from = model.grid.box, moves = shown && !Tuning.calm
-        still { model.grid = g; model.tune = t }; enter(t, from: moves ? from : nil, to: g.box); reveal()
+        let from = model.list?.box ?? model.grid.box, moves = shown && !Tuning.calm
+        still { model.grid = g; model.tune = t }; enter(t, from: moves ? from : nil, to: model.list?.box ?? g.box); reveal()
     }
     private var pieces: NSView?
     /// The settings built out of sight while the user looks at the resting grid: built only at S they held the screen still for 50-90 ms, each time differently (measured 2026-12-25).
@@ -296,6 +349,7 @@ final class Panel {
     private func lay() {
         guard let t = model.tune, !cards.isEmpty else { return }
         let g = t.grid(cards); if g.frames != model.grid.frames { model.grid = g }
+        if showingList != Prefs.shared.now.list { shoot() }
     }
     /// What the grid is made of: all windows, or those of one app.
     private var whose: pid_t?
@@ -305,7 +359,9 @@ final class Panel {
         guard let t = model.tune else { return }; let was = cards
         cards = supply().map { n in was.first { $0.id == n.id } ?? n }
         for c in was where !cards.contains(where: { $0 === c }) { c.image = nil }
-        for c in cards where c.image == nil { c.image = Windows.shared.old(c.id) }
+        if !Prefs.shared.now.list {
+            for c in cards where c.image == nil { c.image = Windows.shared.old(c.id) }
+        }
         if chosen == nil { model.sel = cards.first?.id ?? 0 }
         t.keep(cards); if cards.isEmpty { model.grid = Rows() } else { model.grid = t.grid(cards); shoot() }   // not `lay`: other cards may stand in the same places
     }
@@ -317,7 +373,7 @@ final class Panel {
         guard open, !ready else { return }; ready = true
         if let a = warming { warming = nil; window.orderOut(nil); window.alphaValue = a }
         let w = Windows.shared, from = DispatchTime.now().uptimeNanoseconds, g = Rows(cards, screen: screen.frame.size)
-        let list = cards; DispatchQueue.concurrentPerform(iterations: list.count) { i in if list[i].image == nil, let o = w.old(list[i].id) { list[i].image = o } }
+        let list = Prefs.shared.now.list ? [chosen].compactMap { $0 } : cards; DispatchQueue.concurrentPerform(iterations: list.count) { i in if list[i].image == nil, let o = w.old(list[i].id) { list[i].image = o } }
         let pictures = DispatchTime.now().uptimeNanoseconds
         model.size = screen.frame.size; model.grid = g
         window.setFrame(NSRect(origin: origin ?? screen.frame.origin, size: screen.frame.size), display: false)
@@ -337,9 +393,28 @@ final class Panel {
             withAnimation(Kit.soft()) { self.model.foot = Tuning(self.cards, screen: self.screen.frame.size).bar(self.model.marks) } }
         link?.invalidate(); link = screen.displayLink(target: self, selector: #selector(frame)); link?.add(to: .main, forMode: .common)
     }
+    private var showingList = false
+    private var request = 0
     private func shoot() {
-        Windows.shared.previews(cards.map(\.id), height: Int((model.grid.heights.max() ?? 300) * screen.backingScaleFactor)) { id, i in
-            if self.open, let c = self.cards.first(where: { $0.id == id }) { c.image = i; c.fresh = true }
+        showingList = Prefs.shared.now.list
+        request += 1
+        let current = request
+        let ids: [UInt32], height: CGFloat
+        if let list = model.list {
+            model.firstRow = list.first
+            let c = list.card
+            if c.image == nil { c.image = Windows.shared.old(c.id) }
+            ids = [c.id]
+            height = list.pictureHeight
+        } else {
+            ids = cards.map(\.id)
+            height = model.grid.heights.max() ?? 300
+        }
+        Windows.shared.previews(ids, height: max(1, Int(height * screen.backingScaleFactor))) { [weak self] id, image in
+            guard let self, self.open, self.request == current,
+                  let card = self.cards.first(where: { $0.id == id }) else { return }
+            card.image = image
+            card.fresh = true
         }
     }
     private var shownAt: UInt64 = 0, drawnAt: UInt64 = 0

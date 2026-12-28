@@ -1,4 +1,4 @@
-// PASS/FAIL. `--offscreen speed|smooth|frame|memory|short|settings|look|light|glass|way|start|menu` needs no permission and shows nothing.
+// PASS/FAIL. `--offscreen list|speed|smooth|frame|memory|short|settings|look|light|glass|way|start|menu` needs no permission and shows nothing.
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
@@ -124,6 +124,115 @@ enum Check {
         p.window.alphaValue = 0; p.delay = 0; var went: [UInt32] = []; p.go = { went.append($0.id) }
         if mode != "settings", let v = ProcessInfo.processInfo.environment["FOG"].flatMap(Double.init) { Prefs.shared.now.look.fog = v; say("      background blur \(Int(v))") }   // the price of the blurred desktop
         switch mode {
+        case "list":
+            let prefs = Prefs.shared
+            let suite = "glasshopper.check.layout"
+            let box = UserDefaults(suiteName: suite)!
+            box.removePersistentDomain(forName: suite)
+            let saved = Prefs(box)
+            let wasGrid = !saved.now.list
+            saved.now.list = true
+            saved.save()
+            rule("layout persists", wasGrid && Prefs(box).now.list, "Grid → List")
+            box.removePersistentDomain(forName: suite)
+
+            func snapshot(_ name: String) {
+                guard let folder, let i = Sys.picture(UInt32(p.window.windowNumber), sharp: true) else { return }
+                let data = NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])
+                try? data?.write(to: URL(fileURLWithPath: folder + "/" + name + ".png"))
+            }
+            func mid(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+            func click(_ piece: Tuning.Piece) {
+                guard let t = p.model.tune else { return }
+                let point = mid(t.frame(piece))
+                p.host?.clicked(point)
+                p.host?.released(point)
+            }
+
+            let windows = cards(24)
+            var fits = true
+            for screen in [CGSize(width: 960, height: 540), CGSize(width: 1280, height: 720),
+                           CGSize(width: 1512, height: 982), CGSize(width: 2560, height: 1440)] {
+                for part: CGFloat in [0, 0.5, 1] {
+                    for d in [Dial.size, .text, .pads, .gap] { prefs.now[keyPath: d.path] = d.value(part) }
+                    let t = Tuning(windows, screen: screen)
+                    let frames = Tuning.Piece.allCases.map(t.frame)
+                    let bounds = CGRect(origin: .zero, size: screen)
+                    for (i, f) in frames.enumerated() where !bounds.contains(f) || frames.prefix(i).contains(where: { $0.intersects(f) }) { fits = false }
+                    for top in [nil, t.top] {
+                        let l = WindowListLayout(cards: windows, selection: windows.last!.id, first: 0, screen: screen, top: top)!
+                        if !bounds.contains(l.box) || l.box.maxY > (top ?? screen.height) || !l.visible.contains(l.selected) ||
+                            l.sidebar.intersects(l.preview) || !l.visible.allSatisfy({ l.hit(mid(l.frame($0))) == $0 }) { fits = false }
+                    }
+                }
+            }
+            rule("list fits above settings and rows match pointer hits", fits, "4 screen sizes, 3 scales")
+            prefs.now = Prefs.first
+            open(cards(12))
+            p.perform(.tune, 0)
+            await wait(0.7)
+            click(.listMode)
+            await wait(0.4)
+            snapshot("list-settings")
+            let switched = p.model.list?.selected == 1
+            click(.gridMode)
+            let grid = p.model.list == nil
+            click(.listMode)
+            p.perform(.cancel, 0)
+            rule("layout changes live and Esc restores Grid", switched && grid && !prefs.now.list && !p.open, "Grid → List → Grid → List → Esc")
+            open(cards(12))
+            p.perform(.tune, 0)
+            await wait(0.7)
+            click(.listMode)
+            click(.save)
+            rule("Save keeps List", prefs.now.list && !p.open, "List")
+            prefs.now.look.size = 0.5
+            open(windows)
+            await wait(0.6)
+            snapshot("list")
+            let initialPreview = p.views(Picture.V.self).first?.s === windows[1].image && windows[1].image != nil
+            func shows(_ i: Int) -> Bool {
+                guard let l = p.model.list else { return false }
+                return l.selected == i && l.visible.contains(i) && l.card === windows[i] && p.chosen === l.card
+            }
+            p.perform(.up, 0)
+            let first = shows(0)
+            p.perform(.up, 0)
+            let last = shows(23)
+            p.perform(.down, 0)
+            let wrap = shows(0)
+            for _ in 0..<18 { p.perform(.step(1), 0) }
+            p.perform(.step(-1), 0)
+            await wait(0.4)
+            rule("arrows and Tab scroll and wrap", first && last && wrap && shows(17), "1 → 0 → 23 → 0 → 18 → 17")
+            let preview = p.views(Picture.V.self).filter { !$0.isHiddenOrHasHiddenAncestor }
+            snapshot("list-scrolled")
+            rule("only the selected window is drawn", initialPreview && preview.count == 1 && preview.first?.s === windows[17].image, "pictures \(preview.count)")
+            if let l = p.model.list {
+                let i = l.first
+                p.host?.clicked(mid(l.frame(i)))
+                rule("click chooses the correct scrolled row", went.last == windows[i].id && !p.open, "row \(i)")
+            }
+            open(cards(8))
+            if let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)) {
+                p.host?.scrollWheel(with: wheel)
+                rule("wheel moves one row", p.model.list?.selected == 2, "one step")
+            }
+            p.close()
+            open(cards(1))
+            p.perform(.down, 0)
+            let single = p.model.list?.selected == 0
+            p.host?.clicked(mid(p.model.list?.preview ?? .zero))
+            rule("single window and preview click", single && !p.open && went.last == 900_000, "one window")
+            open(cards(4))
+            let original = p.finish
+            p.finish = { _, _, _, reply in reply(true) }
+            await wait(0.3)
+            if let l = p.model.list { p.host?.clicked(mid(End.shut.frame(l.card, in: l.preview))) }
+            await wait(0.4)
+            p.finish = original
+            rule("preview close selects the next window", p.cards.count == 3 && p.model.list?.card.id == 900_002, "three remaining")
+            p.close()
         case "start":                                         // the ordinary start, the menu and the window about permissions
             delegate.unseen = true; delegate.applicationDidFinishLaunching(Notification(name: .init("start"))); await wait(1.5)
             func hidden() -> Bool { delegate.help.map { w in !NSScreen.screens.contains { $0.frame.intersects(w.frame) } } ?? true }
@@ -266,7 +375,7 @@ enum Check {
                 return seen.count == want.count && want.allSatisfy { w in seen.contains { abs($0.minX - w.minX) < 0.6 && abs($0.minY - w.minY) < 0.6 && abs($0.width - w.width) < 0.6 && abs($0.height - w.height) < 0.6 } } }
             var drawn = placed(), places: [[CGRect]] = []   // the pieces for every number of windows and every Spacing: always the same
             let cells = Tuning.Piece.allCases.map(t.frame), whole = CGRect(origin: .zero, size: p.model.size), apart = !cells.indices.contains { i in cells.indices.contains { $0 != i && cells[$0].intersects(cells[i]) } } && cells.allSatisfy(whole.contains) && !cells.contains { $0.intersects(p.model.grid.box) }
-            rule("pieces do not overlap and fit", apart, "17 pieces, bottom at \(Int(cells.map(\.maxY).max()!)) of \(Int(whole.height))")
+            rule("pieces do not overlap and fit", apart, "\(cells.count) pieces, bottom at \(Int(cells.map(\.maxY).max()!)) of \(Int(whole.height))")
             let calm = shot("accepted"); p.host!.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: mid(t.knob(.pads)).x, y: p.window.frame.height - mid(t.knob(.pads)).y), modifierFlags: [], timestamp: 0, windowNumber: p.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!); await wait(0.4); let hover = shot("hover")
             rule("the handle responds to the mouse", t.over == .pads && calm != hover, "visible under the pointer")
             p.host!.moved(mid(t.mark)); await wait(0.3); let asked = t.asks, tip = t.answer; _ = shot("ask"); p.host!.moved(mid(t.frame(.size))); let quiet = !t.asks

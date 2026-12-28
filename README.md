@@ -22,6 +22,14 @@ So I gave up and made my own. I built it just for myself, exactly the way I like
 
 Does it have bugs? Of course it does. But now they are my bugs, and they sit behind very nice glass.
 
+## List view in this fork
+
+This fork of [Glasshopper](https://github.com/des-works-dev/Glasshopper) adds a window list on the left and a full preview of the selected window on the right. Grid remains the default.
+
+Hold **⌘Tab**, press **S**, then choose **List** or **Grid**. Click **Save** to keep the layout or press **Esc** to undo the change. The same layout applies to **⌥Tab**.
+
+In List, press **↑** or **↓** to move through windows, wrapping at either end. **Tab** and **⇧Tab** also work. Scroll to move the selection or click a row or the preview to switch. The preview header keeps the window controls.
+
 ## How it works
 
 **Tap ⌘Tab** to flip between your last two windows. The grid stays out of it, so nothing flashes on every switch.
@@ -89,7 +97,7 @@ xcode-select --install
 
 ```
 cd ~/Downloads &&
-git clone -q https://github.com/des-works-dev/Glasshopper.git &&
+git clone -q https://github.com/linking2014/Glasshopper.git &&
 cd Glasshopper &&
 ./build.sh install
 ```

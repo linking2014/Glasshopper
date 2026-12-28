@@ -49,6 +49,7 @@ struct Choice: Equatable {
         var pads = 1.0, gap = Double(Kit.air), round = 12.0, size = 1.0, text = 14.0, blur = 6.0, tint = 0.2, dim = 0.4, fog = 0.0
     }
     var all = Combo(mods: .maskCommand), own = Combo(mods: .maskAlternate), delay = Panel.patience, look = Look()
+    var list = false
     var small = true, far = true                             // minimised windows and those of hidden apps; windows on other desktops
 }
 
@@ -70,10 +71,11 @@ struct Choice: Equatable {
         store = s; button = !(s?.bool(forKey: "noButton") ?? false); mark = s?.string(forKey: "mark").flatMap(Mark.init) ?? .hopper
         for d in Dial.every { if let v = s?.object(forKey: d.key) as? Double, v.isFinite { now[keyPath: d.path] = d.stop(v) } }
         now.all = Combo(saved: s?.object(forKey: "all")) ?? now.all; now.own = Combo(saved: s?.object(forKey: "own")) ?? now.own
+        now.list = s?.bool(forKey: "list") ?? false
         now.small = s?.object(forKey: "small") as? Bool ?? true; now.far = s?.object(forKey: "far") as? Bool ?? true
         if now.all.problem(other: now.own, saved: true) != nil || now.own.problem(other: now.all, saved: true) != nil { now.all = Prefs.first.all; now.own = Prefs.first.own }   // a spoilt file must not leave anybody without a switcher
     }
-    func save() { for d in Dial.every { store?.set(now[keyPath: d.path], forKey: d.key) }; store?.set(now.all.saved, forKey: "all"); store?.set(now.own.saved, forKey: "own"); store?.set(now.small, forKey: "small"); store?.set(now.far, forKey: "far"); changed() }
+    func save() { for d in Dial.every { store?.set(now[keyPath: d.path], forKey: d.key) }; store?.set(now.all.saved, forKey: "all"); store?.set(now.own.saved, forKey: "own"); store?.set(now.list, forKey: "list"); store?.set(now.small, forKey: "small"); store?.set(now.far, forKey: "far"); changed() }
     var accepted: Bool { now == Prefs.first }
     func accept() { now = Prefs.first }                      // everything, the two shortcuts and the two switches too
 }
@@ -115,11 +117,11 @@ struct Dial {
 /// The open settings: where the pieces lie, what the mouse does with them, the recording of a shortcut. The mouse comes from `GridHost` and not through SwiftUI:
 /// the grid never has the focus, and the check can play every movement.
 @Observable final class Tuning {
-    enum Piece: Int, CaseIterable { case all, delay, pads, size, blur, fog, own, round, gap, text, tint, dim, small, far, accept, cancel, save
+    enum Piece: Int, CaseIterable { case all, delay, pads, size, blur, fog, own, round, gap, text, tint, dim, small, far, accept, cancel, save, gridMode, listMode
         var dial: Dial? { switch self { case .pads: .pads; case .gap: .gap; case .delay: .delay; case .size: .size; case .blur: .blur; case .dim: .dim; case .round: .round; case .text: .text; case .tint: .tint; case .fog: .fog; default: nil } }
         var field: Bool { self == .all || self == .own }
         var flip: (name: String, path: WritableKeyPath<Choice, Bool>)? { switch self { case .small: ("Minimized", \.small); case .far: ("Other Desktops", \.far); default: nil } }
-        var word: String? { switch self { case .accept: "Reset"; case .cancel: "Cancel"; case .save: "Save"; default: nil } } }
+        var word: String? { switch self { case .gridMode: "Grid"; case .listMode: "List"; case .accept: "Reset"; case .cancel: "Cancel"; case .save: "Save"; default: nil } } }
     static let apart = Kit.apart, track: CGFloat = 26, knob = CGSize(width: 26, height: 26), low = Kit.low, gap = Kit.air, under = Kit.side, edge: CGFloat = 40, least: CGFloat = 1572   // apart: from the windows; low: height of the buttons; gap: between the pieces, Spacing is only for the windows; under: free below the buttons; edge: free above the grid; least: width of the pieces
 
     let before: Choice; private(set) var rows: Int
@@ -171,6 +173,12 @@ struct Dial {
         if p.flip != nil { return CGRect(x: x + (p == .far ? w + Tuning.gap : 0), y: foot, width: w, height: Tuning.low) }
         guard p.word != nil else { return at(p.rawValue % 6, p.rawValue / 6, tall) }
         let one = wide, g = Tuning.gap, left = x + width - 2 * one - g                       // Reset, Cancel and Save end at the right edge of the pieces, the two switches begin at the left one
+        if p == .gridMode || p == .listMode {
+            let start = x + 2 * (w + g), end = left - 2 * g - Tuning.low
+            let item = min(116, (end - start - g) / 2)
+            let center = min(max(screen.width / 2, start + item + g / 2), end - item - g / 2)
+            return CGRect(x: center + (p == .gridMode ? -item - g / 2 : g / 2), y: foot, width: item, height: Tuning.low)
+        }
         switch p { case .accept: return CGRect(x: left - g - Tuning.low, y: foot, width: Tuning.low, height: Tuning.low); case .cancel: return CGRect(x: left, y: foot, width: one, height: Tuning.low); default: return CGRect(x: left + one + g, y: foot, width: one, height: Tuning.low) }
     }
     /// The buttons are three pieces of glass where the hint has been.
@@ -229,6 +237,10 @@ struct Dial {
         case .all, .own: if waits == p { stop() } else { start(p) }
         case .accept: done = nil; let was = Prefs.shared.now; withAnimation(Tuning.calm ? nil : move) { Prefs.shared.accept(); if was.small && was.far { moved() } else { flipped() } }
         case .small, .far: withAnimation(Tuning.calm ? nil : move) { Prefs.shared.now[keyPath: p.flip!.path].toggle(); flipped() }
+        case .gridMode, .listMode:
+            guard Prefs.shared.now.list != (p == .listMode) else { return }
+            Prefs.shared.now.list = p == .listMode
+            moved()
         case .save: end(true)
         case .cancel: end(false)
         default: break
@@ -334,9 +346,13 @@ struct Drops: View {
     /// The words say what happens, quieter after them, which key does it.
     private func button(_ p: Tuning.Piece) -> some View {
         let over = tune.over == p, off = p == .accept && Prefs.shared.accepted, name = p.word ?? ""
-        return Pill(icon: p == .accept ? "arrow.counterclockwise" : nil, text: p == .accept ? nil : name, sign: p == .cancel ? "Esc" : p == .save ? "return" : nil, letter: p == .cancel, size: tune.type + 1, main: p == .save, off: off, over: over)
+        let layout = p == .gridMode || p == .listMode
+        let selected = layout && Prefs.shared.now.list == (p == .listMode)
+        let symbol = p == .gridMode ? "square.grid.2x2" : "list.bullet"
+        let icon = layout && tune.frame(p).width >= 90 ? symbol : (p == .accept ? "arrow.counterclockwise" : nil)
+        return Pill(icon: icon, text: p == .accept ? nil : name, sign: p == .cancel ? "Esc" : p == .save ? "return" : nil, letter: p == .cancel, size: tune.type + 1, main: p == .save || selected, off: off, over: over)
             .scaleEffect(tune.held == p ? 0.97 : 1).animation(Kit.quick(), value: over).animation(Kit.quick(), value: tune.held)
-            .accessibilityElement().accessibilityLabel(name).accessibilityAddTraits(.isButton)
+            .accessibilityElement().accessibilityLabel(name).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }
 

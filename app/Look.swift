@@ -107,7 +107,7 @@ struct Rows {
     }
 }
 
-@Observable final class PanelModel { @ObservationIgnored weak var dim: Dim.V?; var grid = Rows(); var sel: UInt32 = 0; var size = CGSize.zero; var tune: Tuning?; var over: End?; var moves = false; var foot = CGRect.zero; var near = false; var marks = "⌘" }   // tune: the settings are open under the grid; moves: the cards are on their way, the reflexes wait for them; over: the pointer is on this button of the chosen card; foot: the button under it; near: the pointer is on that button; marks: what is held while the grid is open
+@Observable final class PanelModel { @ObservationIgnored weak var dim: Dim.V?; var grid = Rows(); var firstRow = 0; var sel: UInt32 = 0; var size = CGSize.zero; var tune: Tuning?; var over: End?; var moves = false; var foot = CGRect.zero; var near = false; var marks = "⌘" }   // tune: the settings are open under the grid; moves: the cards are on their way, the reflexes wait for them; over: the pointer is on this button of the chosen card; foot: the button under it; near: the pointer is on that button; marks: what is held while the grid is open
 
 /// Icon, app, window. macOS icons carry an empty margin of a tenth; it is taken back so that the visible edge aligns.
 struct Name: View {
@@ -219,9 +219,14 @@ struct Picture: NSViewRepresentable {
 /// The picture of the window; until it is there, or without the Screen Recording permission, the app's icon.
 struct Pane: View {
     let card: Card, width: CGFloat, height: CGFloat
+    var fit = false
     var body: some View {
         Group {
-            if let i = card.image { Picture(surface: i, corner: Size.inner) }
+            if let i = card.image {
+                let scale = min(width / CGFloat(i.width), height / CGFloat(i.height))
+                Picture(surface: i, corner: Size.inner)
+                    .frame(width: fit ? CGFloat(i.width) * scale : width, height: fit ? CGFloat(i.height) * scale : height)
+            }
             else { ZStack { RoundedRectangle(cornerRadius: Size.inner, style: .continuous).fill(.white.opacity(Kit.empty)); if let i = card.icon { Image(decorative: i, scale: 2).resizable().interpolation(.high).frame(width: 64, height: 64) } } }
         }
         .frame(width: width, height: height)
@@ -238,14 +243,14 @@ struct Rim: View {
 }
 
 struct Tile: View {
-    let card: Card, on: Bool, width: CGFloat, height: CGFloat; var ends = false, over: End?, marks = ""   // ends: with the buttons
+    let card: Card, on: Bool, width: CGFloat, height: CGFloat; var ends = false, over: End?, marks = "", fit = false   // ends: with the buttons
     var body: some View {
         VStack(spacing: 0) {
             let room = ends ? End.room(card) : 0
             Name(card: card, width: width - 2 * (Size.air - Size.pad) - room, on: on, say: ends ? over?.label(marks) : nil).padding(.trailing, room).padding(.horizontal, Size.air - Size.pad).frame(width: width, height: Size.head, alignment: .leading)
                 .foregroundStyle(Color.white)
                 .overlay(alignment: .trailing) { if ends { Lights(card: card, over: over).padding(.trailing, End.side - Size.pad) } }
-            Pane(card: card, width: width, height: height)
+            Pane(card: card, width: width, height: height, fit: fit)
         }
         .padding([.horizontal, .bottom], Size.pad)
         .modifier(Glass(on: on))
@@ -347,15 +352,19 @@ struct Tiles: View {
         let g = model.grid
         ZStack {
             Dim(model: model, strength: Prefs.shared.now.look.dim, blur: Prefs.shared.now.look.fog).allowsHitTesting(false)
-            // every card stands on its own place and keeps its identity: when a row is laid out anew it goes there itself, with its outline
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                ForEach(g.placed) { x in let c = x.card, on = c.id == model.sel
-                    Tile(card: c, on: on, width: x.frame.width - 2 * Size.pad, height: x.height, ends: on && model.tune == nil, over: on ? model.over : nil, marks: model.marks)
-                        .offset(x: x.frame.minX, y: x.frame.minY).zIndex(on ? 1 : 0).transition(.opacity.animation(Kit.quick()))
+            if let list = model.list {
+                WindowList(layout: list, model: model)
+            } else {
+                // every card stands on its own place and keeps its identity: when a row is laid out anew it goes there itself, with its outline
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                    ForEach(g.placed) { x in let c = x.card, on = c.id == model.sel
+                        Tile(card: c, on: on, width: x.frame.width - 2 * Size.pad, height: x.height, ends: on && model.tune == nil, over: on ? model.over : nil, marks: model.marks)
+                            .offset(x: x.frame.minX, y: x.frame.minY).zIndex(on ? 1 : 0).transition(.opacity.animation(Kit.quick()))
+                    }
                 }
+                Reflex(frames: Array(g.frames.joined()), chosen: Array(g.rows.joined()).firstIndex { $0.id == model.sel }, corner: Size.outer).opacity(model.moves ? 0 : 1).allowsHitTesting(false)
             }
-            Reflex(frames: Array(g.frames.joined()), chosen: Array(g.rows.joined()).firstIndex { $0.id == model.sel }, corner: Size.outer).opacity(model.moves ? 0 : 1).allowsHitTesting(false)
             if model.foot.width > 0, model.tune == nil { let h = model.foot; Hint(marks: model.marks, over: model.near).frame(width: h.width, height: h.height).position(x: h.midX, y: h.midY).transition(.opacity) }
             if pieces, let t = model.tune { Drops(tune: t) }
         }.frame(width: model.size.width, height: model.size.height)
